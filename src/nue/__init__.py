@@ -1,7 +1,7 @@
-import argparse
 import datetime as dt
 import os
 import re
+import sys
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -63,7 +63,7 @@ class Task:
     repeater: Repeater | None
 
     @staticmethod
-    def from_line(id: int, line: str, path: Path) -> Task:
+    def from_line(id: int, line: str) -> Task:
         tags: dict[str, str] = {}
         data = line.strip().split()
         for element in data:
@@ -106,41 +106,62 @@ class Task:
         _ = TODO_TXT.write_text("".join(lines))
 
 
+def help():
+    print("""Usage:
+nue all [filter ...]       Show all active tasks
+nue today [filter ...]     Show tasks due today or earlier
+nue do <id>                Mark a task as completed
+
+Examples:
+nue all
+nue today
+nue all @offline
+nue today @offline
+nue all work project
+
+Filters:
+Multiple words are supported. All words must match a task.""")
+
+
 def main() -> None:
+    argv = sys.argv[1:]
+
     tasks: list[Task] = []
     for i, line in enumerate(TODO_TXT.read_text().splitlines()):
-        tasks.append(Task.from_line(i, line, TODO_TXT))
-    parser = argparse.ArgumentParser(description="todo.txt based cli program")
-    subparsers = parser.add_subparsers(dest="command")
-    do_parser = subparsers.add_parser("do")
-    _ = subparsers.add_parser("today")
-    _ = do_parser.add_argument("id", type=int)
-    args = parser.parse_args()
-    tasks = [task for task in tasks if not task.completion]
-    if cast(str, args.command) == "do":
-        tasks[cast(int, args.id)].do()
-    elif cast(str, args.command) == "today":
-        tasks.sort(key=lambda x: x.due or dt.date.max)
-        for task in [
-            task
-            for task in tasks
-            if task.due and task.due <= dt.date.today()  # noqa: DTZ011
-        ]:
-            print(task.line, f"id:{task.id}")
-    else:
-        tasks.sort(key=lambda x: x.due or dt.date.max)
-        today = [task for task in tasks if task.due and task.due <= dt.date.today()]  # noqa: DTZ011
-        later = [task for task in tasks if not task.due or task.due > dt.date.today()]  # noqa: DTZ011
-        if today:
-            print("# today")
-            for task in today:
-                print(task.line, f"id:{task.id}")
-        if later:
+        tasks.append(Task.from_line(i, line))
+
+    if not argv:
+        help()
+        return
+
+    command = argv[0]
+
+    match command:
+        case "do":
+            if len(argv) == 2:
+                id = int(argv[1])
+                tasks[id].do()
+            else:
+                help()
+        case "today" | "all":
+            tasks = [task for task in tasks if not task.completion]
+            tasks.sort(key=lambda x: x.due or dt.date.max)
+            today = command == "today"
             if today:
-                print()
-            print("# later")
-            for task in later:
+                tasks = [
+                    task
+                    for task in tasks
+                    if task.due and task.due <= dt.date.today()  # noqa: DTZ011
+                ]
+            query = argv[1:]
+            if query:
+                tasks = [
+                    task for task in tasks if all(term in task.line for term in query)
+                ]
+            for task in tasks:
                 print(task.line, f"id:{task.id}")
+        case _:
+            help()
 
 
 if __name__ == "__main__":
