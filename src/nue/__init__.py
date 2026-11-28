@@ -92,7 +92,7 @@ class Task:
                 case Kind.RESTART:
                     self.due += self.repeater.timedelta()
                 case Kind.CATCH_UP:
-                    while self.due < dt.date.today():  # noqa: DTZ011
+                    while self.due <= dt.date.today():  # noqa: DTZ011
                         self.due += self.repeater.timedelta()
                 case Kind.FROM_COMPLETION:
                     self.due = dt.date.today() + self.repeater.timedelta()  # noqa: DTZ011
@@ -104,6 +104,7 @@ class Task:
         lines = TODO_TXT.read_text().splitlines(keepends=True)
         lines[self.id] = self.line + "\n"
         _ = TODO_TXT.write_text("".join(lines))
+        print(self.line)
 
 
 def help():
