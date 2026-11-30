@@ -1,3 +1,4 @@
+import csv
 import datetime as dt
 import os
 import re
@@ -5,9 +6,16 @@ import sys
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import cast
+from typing import Any, cast, override
 
-TODO_TXT = Path(cast(str, os.getenv("NUE")))
+from rich.console import Console
+from rich.prompt import Confirm
+from rich.table import Table
+from rich.theme import Theme
+
+console = Console(theme=Theme(inherit=True))
+
+TODO_CSV = Path(cast(str, os.getenv("NUE")))
 
 
 class Kind(StrEnum):
@@ -30,7 +38,9 @@ class Repeater:
     unit: Unit
 
     @staticmethod
-    def from_str(value: str) -> Repeater:
+    def from_str(value: str) -> Repeater | None:
+        if not value:
+            return None
         pattern = r"(?P<kind>\.\+|\+\+|\+)(?P<value>\d+)(?P<unit>[a-zA-Z])"
         match = re.fullmatch(pattern, value)
         if not match:
@@ -40,6 +50,10 @@ class Repeater:
             value=int(match.group("value")),
             unit=Unit(match.group("unit")),
         )
+
+    @override
+    def __str__(self) -> str:
+        return f"{self.kind}{self.value}{self.unit}"
 
     def timedelta(self) -> dt.timedelta:
         match self.unit:
@@ -55,34 +69,18 @@ class Repeater:
 
 @dataclass
 class Task:
-    completion: bool
     id: int
-    line: str
-    tags: dict[str, str]
+    name: str
+    context: str
     due: dt.date | None
     repeater: Repeater | None
 
-    @staticmethod
-    def from_line(id: int, line: str) -> Task:
-        tags: dict[str, str] = {}
-        data = line.strip().split()
-        for element in data:
-            index = element.find(":")
-            if index != -1:
-                tags[element[0:index]] = element[index + 1 :]
-                continue
-        repeater: Repeater | None = None
-        due: dt.date | None = None
-        for key, value in tags.items():
-            if key == "due":
-                due = dt.date.fromisoformat(value)
-            if key == "repeater":
-                repeater = Repeater.from_str(value)
-        if data[0] == "x":
-            completion = True
-        else:
-            completion = False
-        return Task(completion, id, line, tags, due, repeater)
+    def __init__(self, id: int, row: dict[str | Any, str | Any]):  # pyright: ignore[reportExplicitAny]
+        self.id = id
+        self.name = row["name"]
+        self.context = row["context"]
+        self.due = dt.date.fromisoformat(row["due"])
+        self.repeater = Repeater.from_str(row["repeater"])
 
     def do(self):
         if self.repeater:
@@ -96,19 +94,33 @@ class Task:
                         self.due += self.repeater.timedelta()
                 case Kind.FROM_COMPLETION:
                     self.due = dt.date.today() + self.repeater.timedelta()  # noqa: DTZ011
-            self.line = re.sub(r"\bdue:\S+", f"due:{self.due.isoformat()}", self.line)
-        else:
-            if not self.completion:
-                self.completion = True
-                self.line = "x " + self.line
-        lines = TODO_TXT.read_text().splitlines(keepends=True)
-        lines[self.id] = self.line + "\n"
-        _ = TODO_TXT.write_text("".join(lines))
-        print(self.line)
+
+    @property
+    def line(self) -> str:
+        return f"{self.id},{self.name},{self.context},{self.due},{self.repeater}"
+
+    @property
+    def fields(self) -> list[str]:
+        return [
+            str(self.id),
+            self.name,
+            self.context,
+            str(self.due),
+            str(self.repeater),
+        ]
+
+    @property
+    def row(self) -> dict[str, str]:
+        return {
+            "name": self.name,
+            "context": self.context,
+            "due": str(self.due),
+            "repeater": "" if not self.repeater else str(self.repeater),
+        }
 
 
 def help():
-    print("""Usage:
+    console.print("""Usage:
 nue all [filter ...]       Show all active tasks
 nue today [filter ...]     Show tasks due today or earlier
 nue do <id>                Mark a task as completed
@@ -128,8 +140,10 @@ def main() -> None:
     argv = sys.argv[1:]
 
     tasks: list[Task] = []
-    for i, line in enumerate(TODO_TXT.read_text().splitlines()):
-        tasks.append(Task.from_line(i, line))
+    with TODO_CSV.open("r") as file:
+        reader = csv.DictReader(file)
+        for i, row in enumerate(reader):
+            tasks.append(Task(i, row))
 
     if not argv:
         help()
@@ -137,15 +151,18 @@ def main() -> None:
 
     command = argv[0]
 
+    update = False
     match command:
         case "do":
             if len(argv) == 2:
                 id = int(argv[1])
-                tasks[id].do()
+                task = tasks[id]
+                if Confirm.ask(f'Do you want do task "[red]{task.line}[/red]"?'):
+                    task.do()
+                    update = True
             else:
                 help()
         case "today" | "all":
-            tasks = [task for task in tasks if not task.completion]
             tasks.sort(key=lambda x: x.due or dt.date.max)
             today = command == "today"
             if today:
@@ -159,10 +176,24 @@ def main() -> None:
                 tasks = [
                     task for task in tasks if all(term in task.line for term in query)
                 ]
+
+            table = Table(show_header=True)
+            table.add_column("id")
+            table.add_column("name")
+            table.add_column("context")
+            table.add_column("due")
+            table.add_column("repeater")
             for task in tasks:
-                print(task.line, f"id:{task.id}")
+                table.add_row(*task.fields)
+            console.print(table)
         case _:
             help()
+
+    if update:
+        with TODO_CSV.open("w") as file:
+            writer = csv.DictWriter(file, ["name", "context", "due", "repeater"])
+            writer.writeheader()
+            writer.writerows([task.row for task in tasks])
 
 
 if __name__ == "__main__":
